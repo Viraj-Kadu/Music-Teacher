@@ -1,11 +1,16 @@
 import os
 import json
-from google import genai
-from google.genai import types
+
+try:
+    from google import genai
+    from google.genai import types
+    HAS_GENAI = True
+except ImportError:
+    HAS_GENAI = False
 
 
 def _fallback_coaching(metrics: dict) -> str:
-    """Deterministic fallback feedback if no GEMINI_API_KEY is configured."""
+    """Deterministic fallback feedback if the Gemini API is unavailable or errors."""
     if metrics.get("status") != "ok":
         return (
             "No overlapping vocal frames were detected against the reference track. "
@@ -43,11 +48,13 @@ def generate_coaching_feedback(metrics: dict, song_title: str = "Stand By Me") -
     if metrics.get("status") != "ok":
         return _fallback_coaching(metrics)
 
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        return _fallback_coaching(metrics)
+    if not HAS_GENAI:
+        return f"{_fallback_coaching(metrics)}\n\n[Note: google-genai package not installed; used local coaching.]"
 
-    client = genai.Client(api_key=api_key)
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        return f"{_fallback_coaching(metrics)}\n\n[Note: GEMINI_API_KEY not set; used local coaching.]"
+
     prompt = f"""
 You are a practical, encouraging vocal coach giving feedback on a student's 20-second practice take of "{song_title}".
 Translate these pitch tracking metrics into plain English without DSP jargon:
@@ -61,12 +68,19 @@ Provide:
 Keep it concise, grounded, and actionable.
 """.strip()
 
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(temperature=0.4),
-        )
-        return response.text.strip()
-    except Exception as exc:
-        return f"{_fallback_coaching(metrics)}\n\n(LLM fallback triggered: {exc})"
+    client = genai.Client(api_key=api_key)
+    last_error = None
+
+    for model_name in ("gemini-3.8-flash", "gemini-2.5-flash"):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.4),
+            )
+            if response and response.text:
+                return response.text.strip()
+        except Exception as exc:
+            last_error = f"{model_name}: {exc}"
+
+    return f"{_fallback_coaching(metrics)}\n\n[LLM fallback triggered — {last_error}]"
